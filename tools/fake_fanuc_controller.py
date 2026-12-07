@@ -10,8 +10,8 @@ fanuc_eth_ip: RegisterSession, SendRRData with Get/Set_Attribute_Single on
   0x7C/1/n  PR[n] joint              (10 REALs, same layout as 0x7E)
   0x04/*/3  assemblies (DPM)         (accepted, ignored)
 
-and stands in for ROS2.TP: while R[1] == 1 the arm tracks PR[1] at a capped
-joint speed. Every PR[1] write is checked: the step from the current position
+and stands in for ROS2.TP: while R[1] == 1 the arm tracks PR[2] (--target-pr) at a
+capped joint speed. Every write to that PR is checked: the step from the current position
 and the speed that step implies are logged, so a test run shows whether
 ros2_control ever asks the real controller for a jump.
 
@@ -32,13 +32,14 @@ OK, PATH_UNKNOWN, NOT_SUPPORTED, NOT_ENOUGH_DATA = 0x00, 0x05, 0x08, 0x13
 
 
 class Controller:
-    def __init__(self, joints_deg, speed_deg_s, step_warn_deg):
+    def __init__(self, joints_deg, speed_deg_s, step_warn_deg, target_pr=2):
         self.lock = threading.Lock()
         self.joints = list(joints_deg)  # FANUC convention, degrees
         self.target = list(joints_deg)
         self.registers = {}
         self.speed = speed_deg_s
         self.step_warn = step_warn_deg
+        self.target_pr = target_pr
         self.pr_writes = 0
         self.max_step = 0.0
         self.big_steps = 0
@@ -71,7 +72,7 @@ class Controller:
             self.last_pr_time = now
             if step > self.step_warn:
                 self.big_steps += 1
-                print(f"WARN PR[1] {step:.2f} deg away from current position "
+                print(f"WARN PR[{self.target_pr}] {step:.2f} deg away from current position "
                       f"(target {[round(t, 2) for t in target]})", flush=True)
             self.target = list(target)
 
@@ -133,7 +134,7 @@ def handle_cip(ctrl, request):
             if len(data) < 40:
                 return service, NOT_ENOUGH_DATA, b""
             values = struct.unpack_from("<10f", data)
-            if attr == 1:
+            if attr == ctrl.target_pr:
                 ctrl.write_pr(values)
             return service, OK, b""
         if cls == 0x04:
@@ -197,11 +198,12 @@ def main():
     ap.add_argument("--port", type=int, default=44818)
     ap.add_argument("--joints", default="0,0,0,0,0,0", help="start joints, degrees (FANUC convention)")
     ap.add_argument("--speed", type=float, default=60.0, help="tracking speed cap, deg/s")
-    ap.add_argument("--step-warn", type=float, default=5.0, help="warn when PR[1] is this far (deg) from current")
+    ap.add_argument("--step-warn", type=float, default=5.0, help="warn when the target PR is this far (deg) from current")
+    ap.add_argument("--target-pr", type=int, default=2, help="PR that ROS2.TP tracks (default 2)")
     ap.add_argument("--status-period", type=float, default=2.0)
     args = ap.parse_args()
 
-    ctrl = Controller([float(v) for v in args.joints.split(",")], args.speed, args.step_warn)
+    ctrl = Controller([float(v) for v in args.joints.split(",")], args.speed, args.step_warn, args.target_pr)
     threading.Thread(target=ctrl.motion_loop, daemon=True).start()
     socketserver.ThreadingTCPServer.allow_reuse_address = True
     server = socketserver.ThreadingTCPServer((args.host, args.port), make_handler(ctrl))
