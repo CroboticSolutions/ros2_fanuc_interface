@@ -46,6 +46,8 @@ public:
   std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;
 #pragma GCC diagnostic pop
 
+  CallbackReturn on_activate(const rclcpp_lifecycle::State & previous_state) override;
+  CallbackReturn on_deactivate(const rclcpp_lifecycle::State & previous_state) override;
   return_type read(const rclcpp::Time & time, const rclcpp::Duration & period) override;
   return_type write(const rclcpp::Time & time, const rclcpp::Duration & period) override;
 
@@ -65,6 +67,9 @@ private:
 
   bool useRMI_{false};
   bool read_only_{false};
+  int flag_register_{1};   // TP program run flag, R[flag_register_]
+  int target_pr_{2};       // PR the TP program moves to
+  bool flag_set_{false};   // we wrote R[flag_register_] = 1 and must clear it
 };
 
 }  // namespace fanuc
