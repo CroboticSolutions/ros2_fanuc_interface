@@ -10,7 +10,7 @@ fanuc_eth_ip: RegisterSession, SendRRData with Get/Set_Attribute_Single on
   0x7C/1/n  PR[n] joint              (10 REALs, same layout as 0x7E)
   0x04/*/3  assemblies (DPM)         (accepted, ignored)
 
-and stands in for ROS2.TP: while R[1] == 1 the arm tracks PR[2] (--target-pr) at a
+and stands in for ROS2.TP: while R[1] == 1 the arm tracks PR[5] (--target-pr) at a
 capped joint speed. Every write to that PR is checked: the step from the current position
 and the speed that step implies are logged, so a test run shows whether
 ros2_control ever asks the real controller for a jump.
@@ -32,7 +32,7 @@ OK, PATH_UNKNOWN, NOT_SUPPORTED, NOT_ENOUGH_DATA = 0x00, 0x05, 0x08, 0x13
 
 
 class Controller:
-    def __init__(self, joints_deg, speed_deg_s, step_warn_deg, target_pr=2):
+    def __init__(self, joints_deg, speed_deg_s, step_warn_deg, target_pr=5):
         self.lock = threading.Lock()
         self.joints = list(joints_deg)  # FANUC convention, degrees
         self.target = list(joints_deg)
@@ -199,7 +199,7 @@ def main():
     ap.add_argument("--joints", default="0,0,0,0,0,0", help="start joints, degrees (FANUC convention)")
     ap.add_argument("--speed", type=float, default=60.0, help="tracking speed cap, deg/s")
     ap.add_argument("--step-warn", type=float, default=5.0, help="warn when the target PR is this far (deg) from current")
-    ap.add_argument("--target-pr", type=int, default=2, help="PR that ROS2.TP tracks (default 2)")
+    ap.add_argument("--target-pr", type=int, default=5, help="PR that ROS2.TP tracks (default 5, = cmd_pos_register)")
     ap.add_argument("--status-period", type=float, default=2.0)
     args = ap.parse_args()
 

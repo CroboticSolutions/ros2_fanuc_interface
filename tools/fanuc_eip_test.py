@@ -503,8 +503,8 @@ def mode_write(rb: Fanuc, a) -> int:
         "",
         "Check on the pendant first that these indices are unused.",
     ]
-    if a.pr == 2:
-        lines.append("!! PR[2] is the ROS2.TP target. Do not run ROS2.TP after this test.")
+    if a.pr == 5:
+        lines.append("!! PR[5] is the ROS2.TP target. Do not run ROS2.TP after this test.")
     if not confirm("WRITE TEST (static, no motion)", lines):
         print("Aborted, nothing written.")
         return 1
@@ -920,8 +920,8 @@ def mode_seam(rb: Fanuc, a) -> int:
     ]
     if a.first_pr != 10:
         lines.append(f"!! SEAM_TEST as printed starts at PR[10] (R[62]=11). Edit it for --first-pr {a.first_pr}.")
-    if 2 in prs:
-        lines.append("!! this range includes PR[2], the ROS2.TP target.")
+    if 5 in prs:
+        lines.append("!! this range includes PR[5], the ROS2.TP target.")
     if not confirm("SEAM DRY RUN (robot WILL move when SEAM_TEST runs)", lines):
         print("Aborted, nothing written.")
         return 1
@@ -1050,7 +1050,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--real", action="store_true", help="write 42.5 via 0x6C instead of 4242 via 0x6B")
 
     s = sub.add_parser("chase", parents=[common], help="stream a joint sine into the ROS2.TP target PR")
-    s.add_argument("--target-pr", type=int, default=2, help="PR that ROS2.TP moves to (default 2)")
+    s.add_argument("--target-pr", type=int, default=5, help="PR that ROS2.TP moves to (default 5, = cmd_pos_register)")
     s.add_argument("--flag-reg", type=int, default=1, help="ROS2.TP run flag register (default 1)")
     s.add_argument("--joint", type=int, default=6, help="joint to move, 1..6 (default 6)")
     s.add_argument("--amplitude", type=float, default=3.0, help="sine amplitude in deg (default 3)")

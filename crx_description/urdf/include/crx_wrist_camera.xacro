@@ -1,6 +1,8 @@
 <?xml version="1.0"?>
 <!--
   FANUC CRX wrist camera (eye-in-hand on flange), real robot and Gazebo.
+  Thin wrapper: the camera models live in the robot-independent
+  hand_eye_calibration/urdf/wrist_camera.xacro (shared with LARA 8, ARC Mate, UR10).
 
   The mount origin (flange -> camera root) is NOT written here. It is loaded from
   calibration_file, a YAML with a `real` and a `nominal` origin:
@@ -14,26 +16,17 @@
     camera_base_link -> camera_link is in the URDF; nominal adds the internal chain.
   realsense_d435: flange -> camera_bottom_screw_frame (realsense2_description sensor_d435,
     nominal extrinsics in both cases: the GUI runs the D435 driver with publish_tf:=false).
-  Frame names match the driver defaults (camera_name camera).
+  gemini_336l: flange -> gemini_link (hand_eye_calibration gemini_336l_handeye_mount,
+    prefix gemini). The Orbbec driver (camera_name gemini, publish_tf:=true) owns the
+    camera's internal TFs; real robot only (no Gazebo CRX Gemini sensor yet).
+  Femto/D435 frame names match the driver defaults (camera_name camera).
 -->
 <robot xmlns:xacro="http://ros.org/wiki/xacro" name="crx_wrist_camera_defs">
 
+  <xacro:include filename="$(find hand_eye_calibration)/urdf/wrist_camera.xacro"/>
   <xacro:macro name="crx_wrist_camera" params="camera parent_link calibration_file nominal:=false">
-    <xacro:property name="cam_cal" value="${xacro.load_yaml(calibration_file)}"/>
-    <xacro:property name="cam_origin" value="${cam_cal['nominal'] if nominal else cam_cal['real']}"/>
-    <xacro:if value="${camera == 'femto_bolt'}">
-      <xacro:include filename="$(find orbbec_description)/urdf/femto_bolt.urdf.xacro"/>
-      <xacro:femto_bolt prefix="camera" parent="${parent_link}" use_nominal_extrinsics="${nominal}">
-        <origin xyz="${cam_origin['xyz']}" rpy="${cam_origin['rpy']}"/>
-      </xacro:femto_bolt>
-    </xacro:if>
-    <xacro:if value="${camera == 'realsense_d435'}">
-      <xacro:include filename="$(find realsense2_description)/urdf/_d435.urdf.xacro"/>
-      <xacro:sensor_d435 parent="${parent_link}" name="camera" use_nominal_extrinsics="true"
-                         add_plug="false" use_mesh="true">
-        <origin xyz="${cam_origin['xyz']}" rpy="${cam_origin['rpy']}"/>
-      </xacro:sensor_d435>
-    </xacro:if>
+    <xacro:wrist_camera camera="${camera}" parent_link="${parent_link}"
+                        calibration_file="${calibration_file}" nominal="${nominal}"/>
   </xacro:macro>
 
 </robot>

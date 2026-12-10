@@ -1,0 +1,17 @@
+# Repo default for the CRX wrist Orbbec Gemini 336L mount (flange -> gemini_link).
+# Used only when the robot has no active calibration in
+# ~/.ros/calibration/<robot_id>/gemini_336l_handeye/current.yaml (robot_id crx10ia_l;
+# hand_eye_calibration/calibration_store.py). GUI Apply never edits this file.
+# PLACEHOLDER (never calibrated, bracket not measured): the CRX Femto placeholder pose,
+# 0.14 m along the tool axis (flange +X), 0.13 m off it on flange +Z, pitched 20 deg
+# towards the tool. gemini_link: X forward (ROS body frame of the Gemini 330 driver).
+calibration_id: repo-default-crx-gemini-placeholder
+kind: camera_mount
+parent_link: flange
+child_link: gemini_link
+real:
+  xyz: "0.14 0 0.13"
+  rpy: "0 0.34906585 0"
+nominal:
+  xyz: "0.14 0 0.13"
+  rpy: "0 0.34906585 0"

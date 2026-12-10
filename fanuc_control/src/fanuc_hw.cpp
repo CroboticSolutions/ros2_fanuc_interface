@@ -79,6 +79,16 @@ CallbackReturn FanucHw::on_init(const hardware_interface::HardwareComponentInter
   } else {
     EIP_driver_ = std::make_shared<fanuc_eth_ip>(robot_ip);
     RCLCPP_INFO_STREAM(logger_, "Initialized EIP driver at ip: " << robot_ip);
+    const std::string cmd_pr = get_hw_param(info_, "cmd_pos_register", "2");
+    try {
+      EIP_driver_->set_cmd_pos_register(std::stoi(cmd_pr));
+    } catch (const std::exception & e) {
+      RCLCPP_ERROR_STREAM(logger_, "invalid cmd_pos_register '" << cmd_pr << "': " << e.what());
+      return CallbackReturn::ERROR;
+    }
+    RCLCPP_INFO_STREAM(
+      logger_, "Joint commands go to PR[" << EIP_driver_->cmd_pos_register()
+               << "]; ROS2.TP on the controller must move to the same PR.");
   }
 
   std::vector<double> j_pos = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};

@@ -9,6 +9,7 @@ from launch.conditions import IfCondition
 from launch.actions import GroupAction, OpaqueFunction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from ament_index_python.packages import get_package_share_directory
+from hand_eye_calibration import robot_mounts
 import os
 import xacro
 from launch_ros.actions import SetParameter
@@ -16,25 +17,21 @@ from launch_ros.parameter_descriptions import ParameterValue
 from moveit_configs_utils import MoveItConfigsBuilder
 
 
-# GUI calibration store (hand_eye_calibration/calibration_store.py): one directory per
-# robot model, Apply writes a version and repoints current.yaml.
-_CRX_CAMERA_MOUNTS = {"femto_bolt": "femto_bolt_handeye", "realsense_d435": "realsense_d435_handeye"}
+# Calibration store and repo defaults (hand_eye_calibration/robot_mounts.py): one store
+# directory per robot model, GUI Apply writes a version and repoints current.yaml. The
+# wrist cameras are the <camera>_handeye_default.yaml files of crx_description.
+_CRX_DEFAULTS_PACKAGE = "crx_description"
 
 
 def _crx_calibration_file(model, mount, default_name):
     """Active calibration of this CRX for a mount, else the crx_description default."""
-    store = os.path.join(
-        os.path.expanduser(os.environ.get("ARMS_CALIBRATION_DIR", "~/.ros/calibration")),
-        model, mount, "current.yaml")
-    if os.path.exists(store):
-        return store
-    return os.path.join(get_package_share_directory("crx_description"),
-                        "config", "calibration", default_name)
+    return robot_mounts.calibration_file(_CRX_DEFAULTS_PACKAGE, model, mount, default_name)
 
 
 def generate_launch_description():
 
     declared_arguments = []
+    wrist_cameras = list(robot_mounts.camera_mounts(_CRX_DEFAULTS_PACKAGE))
 
     declared_arguments.append(
         DeclareLaunchArgument(
@@ -86,6 +83,14 @@ def generate_launch_description():
 
     declared_arguments.append(
         DeclareLaunchArgument(
+            "cmd_pos_register",
+            default_value="5",
+            description="PR the EtherNet/IP driver writes joint commands to; ROS2.TP must move to the same PR",
+        )
+    )
+
+    declared_arguments.append(
+        DeclareLaunchArgument(
             "gz",
             default_value="false",
             description="If mock hardware, simulate using Gazebo ",
@@ -96,8 +101,26 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "wrist_camera",
             default_value="none",
-            description="Wrist camera in the URDF: none | femto_bolt | realsense_d435",
-            choices=["none", "femto_bolt", "realsense_d435"],
+            description="Wrist camera in the URDF: none | " + " | ".join(wrist_cameras),
+            choices=["none", *wrist_cameras],
+        )
+    )
+    declared_arguments.append(
+        DeclareLaunchArgument(
+            "tool",
+            default_value="welding_torch",
+            description="welding_torch: TCP from tcp_calibration / the store; "
+                        "none: bare flange (crx_description default TCP, no torch model)",
+            choices=["welding_torch", "none"],
+        )
+    )
+    declared_arguments.append(
+        DeclareLaunchArgument(
+            "cell",
+            default_value="true",
+            description="Welding cell digital twin (table, pedestal, positioner) under base_link; "
+                        "false = robot only",
+            choices=["true", "false"],
         )
     )
     declared_arguments.append(
@@ -140,10 +163,15 @@ def launch_setup(context, *args, **kwargs):
     # Calibrated wrist camera and TCP: explicit files, else the robot's active store version.
     wrist_camera = LaunchConfiguration("wrist_camera").perform(context)
     camera_calibration = LaunchConfiguration("camera_calibration").perform(context).strip()
-    if not camera_calibration and wrist_camera in _CRX_CAMERA_MOUNTS:
-        camera_calibration = _crx_calibration_file(
-            robot_type_str, _CRX_CAMERA_MOUNTS[wrist_camera], f"{wrist_camera}_handeye_default.yaml")
-    tcp_calibration = LaunchConfiguration("tcp_calibration").perform(context).strip() or \
+    camera_calibration = robot_mounts.resolve_camera(
+        _CRX_DEFAULTS_PACKAGE, robot_type_str, wrist_camera, camera_calibration)
+    tcp_calibration = LaunchConfiguration("tcp_calibration").perform(context).strip()
+    if not tcp_calibration and LaunchConfiguration("tool").perform(context) == "none":
+        # No tool: the flange TCP default (|TCP| < 5 cm, so no torch collision model),
+        # never the store's torch TCP.
+        tcp_calibration = os.path.join(get_package_share_directory("crx_description"),
+                                       "config", "calibration", "welding_tcp_default.yaml")
+    tcp_calibration = tcp_calibration or \
         _crx_calibration_file(robot_type_str, "welding_tcp", "welding_tcp_default.yaml")
     print("calibration", camera_calibration or "-", tcp_calibration)
     print("robot_type", robot_type_str)
@@ -162,10 +190,12 @@ def launch_setup(context, *args, **kwargs):
             " ", "robot_ip:=", robot_ip,
             " ", "read_only:=", read_only,
             " ", "use_rmi:=", use_rmi,
+            " ", "cmd_pos_register:=", LaunchConfiguration("cmd_pos_register"),
             " ", "gz:=", gz,
             " ", "wrist_camera:=", wrist_camera,
             " ", "camera_calibration:=", camera_calibration,
             " ", "tcp_calibration:=", tcp_calibration,
+            " ", "cell:=", LaunchConfiguration("cell"),
         ]
     )
     

@@ -1,6 +1,9 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
+  <!-- PR that ROS2.TP moves to while R[1]=1 (EtherNet/IP driver writes joint commands there). -->
+  <xacro:arg name="cmd_pos_register" default="5" />
+
   <xacro:macro name="crx_ros2_control" 
   params="name 
   robot_ip:=10.11.31.111 
@@ -22,6 +25,7 @@
           <param name="robot_ip">${robot_ip}</param>
           <param name="read_only">${read_only}</param>
           <param name="use_rmi">${use_rmi}</param>
+          <param name="cmd_pos_register">$(arg cmd_pos_register)</param>
         </xacro:unless>
       </hardware>
 

@@ -44,7 +44,7 @@ Why `step` comes before `chase`:
 
 - **One move at a time.** In `step` the robot makes one move whose target has been read back from the controller, then waits for the next confirmation. `chase` streams new targets continuously, so a network hiccup or a slow PC shows up directly in the motion.
 - **The speed is visible.** STEP_TEST's speed is written in the program. In `chase` it comes from ROS2.TP's motion line, which you can only read on the pendant.
-- **Stopping is simple.** If the operator releases the keys during `step`, the move pauses, the tool cancels the pending step, and nothing is queued. ROS2.TP keeps following PR[2] until R[1] is cleared.
+- **Stopping is simple.** If the operator releases the keys during `step`, the move pauses, the tool cancels the pending step, and nothing is queued. ROS2.TP keeps following PR[5] until R[1] is cleared.
 
 If PR[3]'s user frame and tool numbers don't match STEP_TEST's `UFRAME_NUM`/`UTOOL_NUM`, the controller raises an alarm instead of moving. Expect this on the first try if the frames haven't been checked.
 
@@ -59,7 +59,7 @@ Each mode that writes prints exactly what it will write, and where, and waits fo
 | `check` | nothing | no | Connection, Identity, R[1] as int and real, PR[1] joint and Cartesian, CURJPOS/CURPOS |
 | `write` | R[50], PR[50] | no | Static write test, checked on the pendant |
 | `step` | PR[3], R[70] | yes, via STEP_TEST | Step-and-confirm baseline; the first motion test |
-| `chase` | PR[2], R[1] | yes, via ROS2.TP | Streaming, the way the ROS 2 driver does it |
+| `chase` | PR[5], R[1] | yes, via ROS2.TP | Streaming, the way the ROS 2 driver does it |
 | `seam` | PR[10..19], R[61], R[60] | yes, via SEAM_TEST | Dry-run seam path |
 | `dump` | nothing | no | Joint and Cartesian of the same pose to JSON |
 
@@ -111,17 +111,17 @@ These joint values are made up. Never move the robot to this PR.
 
 ### `chase`: streaming through ROS2.TP
 
-`chase` uses the same registers as the ROS 2 driver (`fanuc_control/src/fanuc_hw.cpp`). **ROS2.TP** loops: while `R[1]=1`, it moves to `PR[2]`.
+`chase` uses the same registers as the ROS 2 driver (`fanuc_control/src/fanuc_hw.cpp`). **ROS2.TP** loops: while `R[1]=1`, it moves to `PR[5]`.
 
 ```console
 pixi run eip chase --ip 192.168.1.10 [--joint 6 --amplitude 3 --period 4 --cycles 2 --rate 25]
 ```
 
 1. Reads CURJPOS as the start pose.
-2. Writes `PR[2]` = start pose, then `R[1] = 1`. This is what the driver does on activation (`setCurrentPos()`, then `write_register(1, 1)`).
+2. Writes `PR[5]` = start pose, then `R[1] = 1`. This is what the driver does on activation (`setCurrentPos()`, then `write_register(1, 1)`).
 3. Waits for Enter. The operator starts ROS2.TP in **T1**, holding deadman + SHIFT+FWD.
 4. Holds the start pose for `--lead-in` seconds (default 1 s).
-5. Streams `PR[2]` at `--rate` Hz: `J = start + A·sin(2πt/T)` on one joint for `--cycles` periods.
+5. Streams `PR[5]` at `--rate` Hz: `J = start + A·sin(2πt/T)` on one joint for `--cycles` periods.
 6. Returns to the start pose and waits until the robot settles.
 7. Writes `R[1] = 0`.
 
@@ -209,9 +209,9 @@ Type these on the pendant. The UFRAME_NUM/UTOOL_NUM values must match the cell's
 
 ### ROS2.TP (already in `TP_programs/`)
 
-Loops; while `R[1]=1`, moves to `PR[2]`. The ROS 2 driver and `chase` use it.
+Loops; while `R[1]=1`, moves to `PR[5]`. The ROS 2 driver and `chase` use it.
 
-`TP_programs/README.md` still says PR[1]; the program now uses PR[2].
+The driver writes to the PR set by `cmd_pos_register` (default 5); ROS2.TP must use the same one.
 
 ### STEP_TEST
 
@@ -264,13 +264,13 @@ One row per CIP message:
 | `wall_time` | Wall-clock timestamp |
 | `t_s` | Monotonic seconds since start |
 | `op` | `read`, `write`, `connect` or `error` |
-| `target` | e.g. `R[1]`, `PR[2]`, `CURJPOS` |
+| `target` | e.g. `R[1]`, `PR[5]`, `CURJPOS` |
 | `kind` | `int`, `real`, `joint` or `cart` |
 | `v1..v9` | Values: joints in deg, or X..R + EXT |
 | `rtt_ms` | Request round-trip time |
 | `note` | Header/config bytes, or the error text |
 
-To measure command-to-motion latency and update rate, compare the `write PR[2]` rows (commanded) with the `read CURJPOS` rows (actual) in a `chase` log. The ros2_fanuc_interface paper reports about 25 Hz and about 0.3 s of delay on a CRX.
+To measure command-to-motion latency and update rate, compare the `write PR[5]` rows (commanded) with the `read CURJPOS` rows (actual) in a `chase` log. The ros2_fanuc_interface paper reports about 25 Hz and about 0.3 s of delay on a CRX.
 
 ## Pitfalls
 
@@ -293,7 +293,7 @@ The structures are 40 bytes (joint) and 44 bytes (Cartesian: header, X..R, turns
 
 ### TP look-ahead in chase
 
-ROS2.TP may plan its next `PR[2]` move before the newest value arrives, which adds lag on top of the network. The CSV makes this visible as the gap between the commanded and actual traces.
+ROS2.TP may plan its next `PR[5]` move before the newest value arrives, which adds lag on top of the network. The CSV makes this visible as the gap between the commanded and actual traces.
 
 ### Speed limits
 

@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <stdexcept>
+#include <string>
 
 
 fanuc_eth_ip::fanuc_eth_ip(std::string ip)
@@ -144,7 +146,8 @@ void fanuc_eth_ip::write_pos_register(std::vector<double> j_vals, const int reg)
   // std::cout << "[fanuc_eth_ip::write_pos_register] buffer size: " << buffer.data().size() << std::endl;
 
   std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
-  auto response2 = messageRouter_->sendRequest(si_, ServiceCodes::SET_ATTRIBUTE_SINGLE, EPath(0x7C, 0x01, reg), buffer.data());
+  const int pr = (reg >= 1) ? reg : cmd_pos_register_;
+  auto response2 = messageRouter_->sendRequest(si_, ServiceCodes::SET_ATTRIBUTE_SINGLE, EPath(0x7C, 0x01, pr), buffer.data());
 
   std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now();
   // std::cout << "WRITE time:  = " << std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count() << "[microseconds]"  << std::endl <<std::flush;
@@ -249,6 +252,13 @@ void fanuc_eth_ip::activateDPM(const bool activate)
 void fanuc_eth_ip::deactivateDPM(){activateDPM(false);}
 
 void fanuc_eth_ip::setCurrentPos() {write_pos_register(get_current_joint_pos());}
+
+void fanuc_eth_ip::set_cmd_pos_register(const int reg)
+{
+  if (reg < 1)
+    throw std::invalid_argument("command position register must be >= 1, got " + std::to_string(reg));
+  cmd_pos_register_ = reg;
+}
 
 
 
