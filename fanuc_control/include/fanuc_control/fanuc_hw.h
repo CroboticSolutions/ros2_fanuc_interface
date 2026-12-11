@@ -70,6 +70,15 @@ private:
   int flag_register_{1};   // TP program run flag, R[flag_register_]
   int target_pr_{2};       // PR the TP program moves to
   bool flag_set_{false};   // we wrote R[flag_register_] = 1 and must clear it
+
+  // A-013: the arm moved away from a command that has not changed (TP stopped + jog, or a
+  // HOLD/E-stop then jog). The stale command must not stay in the target PR, or restarting
+  // the TP program drives the arm back to it with no ROS goal.
+  bool external_motion(const std::vector<double> & cmd);
+  double external_motion_threshold_{0.02};  // rad, any joint
+  std::vector<double> last_cmd_;            // command seen in the previous write()
+  double hold_min_dist_{0.0};               // closest the arm got to the unchanged command
+  std::vector<double> stale_cmd_;           // non-empty while the command is overridden
 };
 
 }  // namespace fanuc

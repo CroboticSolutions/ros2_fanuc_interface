@@ -86,6 +86,14 @@ CallbackReturn FanucHw::on_init(const hardware_interface::HardwareComponentInter
   }
   RCLCPP_INFO(logger_, "TP program flag R[%d], target PR[%d]", flag_register_, target_pr_);
 
+  try {
+    external_motion_threshold_ =
+      std::stod(get_hw_param(info_, "external_motion_threshold", "0.02"));
+  } catch (const std::exception &) {
+    RCLCPP_ERROR(logger_, "external_motion_threshold must be a number (rad)");
+    return CallbackReturn::ERROR;
+  }
+
   const std::string robot_ip = get_hw_param(info_, "robot_ip");
   RCLCPP_INFO_STREAM(logger_, "\n\n\nIP : " << robot_ip << "\n\n\n\n ");
 
@@ -168,6 +176,8 @@ CallbackReturn FanucHw::on_activate(const rclcpp_lifecycle::State & /*previous_s
     return CallbackReturn::ERROR;
   }
   joint_position_command_ = j;
+  last_cmd_.clear();
+  stale_cmd_.clear();
   if (!EIP_driver_->write_register(StatusEnum::Ros)) {
     RCLCPP_ERROR(logger_, "on_activate: could not write R[%d] = 1", flag_register_);
     return CallbackReturn::ERROR;
@@ -273,6 +283,51 @@ return_type FanucHw::read(const rclcpp::Time & /*time*/, const rclcpp::Duration 
   return return_type::OK;
 }
 
+namespace
+{
+double max_abs_diff(const std::vector<double> & a, const std::vector<double> & b)
+{
+  double d = 0.0;
+  for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+    d = std::max(d, std::abs(a[i] - b[i]));
+  }
+  return d;
+}
+}  // namespace
+
+bool FanucHw::external_motion(const std::vector<double> & cmd)
+{
+  constexpr double kSameCmd = 1e-6;  // rad: the controller wrote the same command again
+
+  if (!stale_cmd_.empty()) {
+    if (max_abs_diff(cmd, stale_cmd_) < kSameCmd) {
+      return true;  // still the stale command: keep holding the measured pose
+    }
+    RCLCPP_INFO(logger_, "New command after external motion, following ROS again");
+    stale_cmd_.clear();
+    last_cmd_.clear();
+  }
+
+  const double dist = max_abs_diff(cmd, joint_position_);
+  if (last_cmd_.empty() || max_abs_diff(cmd, last_cmd_) >= kSameCmd) {
+    // Command is moving (or first cycle): restart tracking. While it stays put, the arm can only
+    // approach it; moving away by more than the threshold means someone else moved the arm.
+    last_cmd_ = cmd;
+    hold_min_dist_ = dist;
+    return false;
+  }
+  hold_min_dist_ = std::min(hold_min_dist_, dist);
+  if (dist > hold_min_dist_ + external_motion_threshold_) {
+    stale_cmd_ = cmd;
+    RCLCPP_WARN(
+      logger_, "Arm moved %.3f rad away from an unchanged command (jog / TP stopped?): "
+      "PR[%d] now holds the measured pose instead of the stale target", dist - hold_min_dist_,
+      target_pr_);
+    return true;
+  }
+  return false;
+}
+
 return_type FanucHw::write(const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
 {
   const auto begin = std::chrono::steady_clock::now();
@@ -283,6 +338,11 @@ return_type FanucHw::write(const rclcpp::Time & /*time*/, const rclcpp::Duration
       bool ok;
       if (EIP_driver_->read_register(flag_register_) == StatusEnum::Ros) {
         RCLCPP_DEBUG_STREAM(logger_, "DPM INACTIVE");
+        if (external_motion(joint_position_command_)) {
+          // Hold where the arm is. The command interface gets the measured pose too, so an
+          // open-loop JTC starts its next trajectory from here and not from the stale target.
+          joint_position_command_ = joint_position_;
+        }
         ok = EIP_driver_->write_pos_register(joint_position_command_);
       } else {
         joint_position_command_ = joint_position_;
