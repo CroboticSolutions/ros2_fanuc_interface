@@ -14,6 +14,11 @@
   <xacro:crx10ia_l use_mock_hardware="$(arg use_mock_hardware)" robot_ip="$(arg robot_ip)" read_only="$(arg read_only)" use_rmi="$(arg use_rmi)" gz="$(arg gz)" tcp_xyz="${crx_tcp_origin['xyz']}" tcp_rpy="${crx_tcp_origin['rpy']}"/>
   <xacro:crx_calibrated_wrist_camera/>
   <xacro:crx_calibrated_torch_collision/>
+  <!-- Welding frame contract (weld_frames): weld_flange on flange (+X tool axis), weld_tcp on
+       tcp with +Z along the wire of the same TCP YAML entry (wire_axis_tcp, nominal: tcp +Z). -->
+  <xacro:include filename="$(find weld_frames)/urdf/weld_frames.xacro"/>
+  <xacro:weld_frames flange="flange" flange_rpy="${pi/2} 0 ${pi/2}" tcp="tcp"
+                     wire_axis="${crx_tcp_origin.get('wire_axis_tcp', [0.0, 0.0, 1.0])}"/>
 
   <xacro:if value="$(arg cell)">
     <xacro:include filename="$(find crx_description)/urdf/crx10ia_l/crx10ia_l_cell.xacro"/>
