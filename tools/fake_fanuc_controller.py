@@ -32,7 +32,7 @@ OK, PATH_UNKNOWN, NOT_SUPPORTED, NOT_ENOUGH_DATA = 0x00, 0x05, 0x08, 0x13
 
 
 class Controller:
-    def __init__(self, joints_deg, speed_deg_s, step_warn_deg, target_pr=5):
+    def __init__(self, joints_deg, speed_deg_s, step_warn_deg, target_pr=5, flag_reg=1):
         self.lock = threading.Lock()
         self.joints = list(joints_deg)  # FANUC convention, degrees
         self.target = list(joints_deg)
@@ -40,6 +40,8 @@ class Controller:
         self.speed = speed_deg_s
         self.step_warn = step_warn_deg
         self.target_pr = target_pr
+        self.flag_reg = flag_reg
+        self.reg_writes = []  # (register, value) in order, for tests
         self.pr_writes = 0
         self.max_step = 0.0
         self.big_steps = 0
@@ -50,7 +52,7 @@ class Controller:
         while True:
             time.sleep(period)
             with self.lock:
-                if self.registers.get(1, 0) != 1:  # ROS2.TP only moves in ROS mode
+                if self.registers.get(self.flag_reg, 0) != 1:  # ROS2.TP only moves in ROS mode
                     continue
                 cap = self.speed * period
                 self.joints = [j + max(-cap, min(cap, t - j)) for j, t in zip(self.joints, self.target)]
@@ -78,7 +80,7 @@ class Controller:
 
     def status_line(self):
         with self.lock:
-            return (f"R[1]={self.registers.get(1, 0)} joints={[round(j, 2) for j in self.joints]} "
+            return (f"R[{self.flag_reg}]={self.registers.get(self.flag_reg, 0)} joints={[round(j, 2) for j in self.joints]} "
                     f"PR writes={self.pr_writes} max step={self.max_step:.2f} deg "
                     f"max PR rate={self.max_rate:.1f} deg/s big steps={self.big_steps}")
 
@@ -199,11 +201,14 @@ def main():
     ap.add_argument("--joints", default="0,0,0,0,0,0", help="start joints, degrees (FANUC convention)")
     ap.add_argument("--speed", type=float, default=60.0, help="tracking speed cap, deg/s")
     ap.add_argument("--step-warn", type=float, default=5.0, help="warn when the target PR is this far (deg) from current")
-    ap.add_argument("--target-pr", type=int, default=5, help="PR that ROS2.TP tracks (default 5, = cmd_pos_register)")
+    ap.add_argument("--target-pr", type=int, default=5,
+                    help="PR that ROS2.TP tracks (default 5, CRX target_pr; ARC Mate 100iC CHASE_TEST: 2)")
+    ap.add_argument("--flag-reg", type=int, default=1,
+                    help="run flag register of ROS2.TP (default 1, CRX; ARC Mate 100iC CHASE_TEST: 72)")
     ap.add_argument("--status-period", type=float, default=2.0)
     args = ap.parse_args()
 
-    ctrl = Controller([float(v) for v in args.joints.split(",")], args.speed, args.step_warn, args.target_pr)
+    ctrl = Controller([float(v) for v in args.joints.split(",")], args.speed, args.step_warn, args.target_pr, args.flag_reg)
     threading.Thread(target=ctrl.motion_loop, daemon=True).start()
     socketserver.ThreadingTCPServer.allow_reuse_address = True
     server = socketserver.ThreadingTCPServer((args.host, args.port), make_handler(ctrl))

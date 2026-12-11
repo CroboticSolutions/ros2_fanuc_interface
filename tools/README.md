@@ -211,7 +211,7 @@ Type these on the pendant. The UFRAME_NUM/UTOOL_NUM values must match the cell's
 
 Loops; while `R[1]=1`, moves to `PR[5]`. The ROS 2 driver and `chase` use it.
 
-The driver writes to the PR set by `cmd_pos_register` (default 5); ROS2.TP must use the same one.
+The driver writes to the PR set by `target_pr` and runs ROS2.TP through `R[flag_register]` (CRX defaults: PR[5], R[1]; ARC Mate 100iC: PR[2], R[72]). The TP program must use the same ones. `cmd_pos_register` is still accepted as the old name of `target_pr`.
 
 ### STEP_TEST
 
@@ -284,10 +284,12 @@ This doesn't matter for offsets added to values read from the controller, which 
 
 | Controller | First 4 bytes of a PR |
 |------------|-----------------------|
-| R-30iA/R-30iB | UT (1 byte), UF (1 byte), 2 reserved bytes |
+| R-30iA/R-30iB | UF (1 byte), UT (1 byte), 2 reserved bytes; `3f 1f 00 00` = not set (pendant shows F) |
 | R-30iB Plus | UFRAME (2 bytes), UTOOL (2 bytes) |
 
-The tool detects the layout from the Identity product code (2 or 32 = R-30iB; 4 or 40 = Plus), and `--controller` overrides it. The layout only affects how UF/UT are displayed: writes always copy the header bytes unchanged from a read.
+The tool detects the layout from the Identity product code (2 or 32 = R-30iB; 4 or 40 = Plus), and `--controller` overrides it. Joint writes copy the header bytes unchanged from a read.
+
+On an R-30iB (V8.30, checked 2026-12-08) the byte order is UF then UT: with UF0/UT1 active, CURPOS reads `00 01 00 00`. The same controller refuses a **Cartesian** PR write whose header carries explicit frame numbers (general status 0x03, "Invalid value"); it accepts only the "not set" header `3f 1f 00 00`. So on R-30iB, `step` and `seam` write Cartesian PRs with frames not set and zeroed EXT. Such a PR is executed in the UF/UT active when the TP program moves to it, so the program's `UFRAME_NUM`/`UTOOL_NUM` must be the frames the start pose was read in.
 
 The structures are 40 bytes (joint) and 44 bytes (Cartesian: header, X..R, turns, config byte, EXT[3]).
 

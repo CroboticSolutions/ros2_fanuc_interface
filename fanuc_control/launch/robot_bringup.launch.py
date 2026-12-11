@@ -83,9 +83,17 @@ def generate_launch_description():
 
     declared_arguments.append(
         DeclareLaunchArgument(
-            "cmd_pos_register",
+            "target_pr",
             default_value="5",
             description="PR the EtherNet/IP driver writes joint commands to; ROS2.TP must move to the same PR",
+        )
+    )
+
+    declared_arguments.append(
+        DeclareLaunchArgument(
+            "flag_register",
+            default_value="1",
+            description="Run flag R[n] of ROS2.TP: set to 1 on activation, 0 on deactivation",
         )
     )
 
@@ -190,7 +198,8 @@ def launch_setup(context, *args, **kwargs):
             " ", "robot_ip:=", robot_ip,
             " ", "read_only:=", read_only,
             " ", "use_rmi:=", use_rmi,
-            " ", "cmd_pos_register:=", LaunchConfiguration("cmd_pos_register"),
+            " ", "flag_register:=", LaunchConfiguration("flag_register"),
+            " ", "target_pr:=", LaunchConfiguration("target_pr"),
             " ", "gz:=", gz,
             " ", "wrist_camera:=", wrist_camera,
             " ", "camera_calibration:=", camera_calibration,

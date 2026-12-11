@@ -5,13 +5,50 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
-#include <stdexcept>
-#include <string>
 
+
+namespace
+{
+// One CIP explicit request. Returns false (and logs) on an exception or a non-success
+// status, so a refused write or a dropped connection is never silent.
+bool cip_request(
+  const std::shared_ptr<eipScanner::MessageRouter> & router,
+  const std::shared_ptr<eipScanner::SessionInfo> & si, CipUsint service, const EPath & path,
+  const std::vector<uint8_t> & data, std::vector<uint8_t> & out, const char * what)
+{
+  if (!si) {
+    Logger(LogLevel::ERROR) << what << ": no EtherNet/IP session";
+    return false;
+  }
+  try {
+    auto response = data.empty() ? router->sendRequest(si, service, path)
+                                 : router->sendRequest(si, service, path, data);
+    if (response.getGeneralStatusCode() != GeneralStatusCodes::SUCCESS) {
+      Logger(LogLevel::ERROR) << what << ": CIP general status 0x" << std::hex
+                              << static_cast<int>(response.getGeneralStatusCode());
+      return false;
+    }
+    out = response.getData();
+    return true;
+  } catch (const std::exception & e) {
+    Logger(LogLevel::ERROR) << what << ": " << e.what();
+    return false;
+  }
+}
+
+std::vector<float> to_floats(const std::vector<uint8_t> & bytes)
+{
+  std::vector<float> full(bytes.size() / 4);
+  for (size_t j = 0; j < full.size(); ++j) {
+    std::memcpy(&full[j], bytes.data() + j * 4, sizeof(float));
+  }
+  return full;
+}
+}  // namespace
 
 fanuc_eth_ip::fanuc_eth_ip(std::string ip)
-{ 
-  ip_=ip;
+{
+  ip_ = ip;
   int port = 0xAF12;
 
   try
@@ -19,14 +56,15 @@ fanuc_eth_ip::fanuc_eth_ip(std::string ip)
     std::string msg = "Attempting connection with IP address " + ip_ + " : " + std::to_string(port);
     Logger(LogLevel::ERROR) << msg;
     si_.reset( new eipScanner::SessionInfo( ip_,  port) );
+    connected_ = true;
   }
   catch(const std::exception& e)
   {
-    std::cerr << e.what() << 'connection not available. check ip\n';
-    Logger(LogLevel::ERROR) << "\033[1;31m \n\n\n connection not available. check ip \n\n\n\033[0m\n";
+    si_.reset();
+    connected_ = false;
+    Logger(LogLevel::ERROR) << "\033[1;31m connection to " << ip_ << " not available: " << e.what() << "\033[0m";
     return;
   }
-  
 
   Logger::setLogLevel(LogLevel::ERROR);
 }
@@ -34,103 +72,93 @@ fanuc_eth_ip::fanuc_eth_ip(std::string ip)
 fanuc_eth_ip::~fanuc_eth_ip()
 {
 }
+
+void fanuc_eth_ip::set_registers(const int flag_reg, const int target_pr)
+{
+  flag_reg_ = flag_reg;
+  target_pr_ = target_pr;
+}
+
+// Current joint position (0x7E), radians, URDF convention (J3 relative to J2).
 std::vector<double> fanuc_eth_ip::get_current_joint_pos()
 {
-  std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
-  auto response = messageRouter_->sendRequest(si_, ServiceCodes::GET_ATTRIBUTE_SINGLE, EPath(0x7E, 0x01, 0x01));
-
-  std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now();
-  // std::cout << "READ time:  = " << std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count() << "[microseconds]" << std::endl <<std::flush;
-
-  std::vector<uint8_t> myList = response.getData();
-  int numArrays = myList.size() / 4;
-
-  std::vector<float> full;
-
-  for (int j = 0; j < numArrays; ++j) 
-  {
-    unsigned char byteArray[4];
-    for (int i = 0; i < 4; ++i)
-      byteArray[i] = myList[j * 4 + i];
-
-    float floatValue;
-    std::memcpy(&floatValue, byteArray, sizeof(float));
-    full.push_back(floatValue);
+  std::vector<uint8_t> bytes;
+  if (!cip_request(messageRouter_, si_, ServiceCodes::GET_ATTRIBUTE_SINGLE, EPath(0x7E, 0x01, 0x01), {}, bytes, "CURJPOS")) {
+    return {};
   }
-
-  std::vector<double> j_val(full.begin()+1, full.begin() + 7);
-      
-  for (int i=0;i<j_val.size();i++)
-    j_val.at(i) *= M_PI/180.0;
-
-  j_val.at(2) += ( j_val[1]);
-
+  const auto full = to_floats(bytes);
+  if (full.size() < 7) {
+    Logger(LogLevel::ERROR) << "CURJPOS: short response (" << bytes.size() << " bytes)";
+    return {};
+  }
+  std::vector<double> j_val(full.begin() + 1, full.begin() + 7);
+  for (auto & v : j_val) {
+    if (!std::isfinite(v)) {
+      Logger(LogLevel::ERROR) << "CURJPOS: non-finite joint value";
+      return {};
+    }
+    v *= M_PI / 180.0;
+  }
+  j_val.at(2) += j_val[1];
   return j_val;
 }
+
+// Current Cartesian position (0x7D): X, Y, Z [mm], W, P, R [deg] in the active frames.
 std::vector<double> fanuc_eth_ip::get_current_pose()
 {
-  std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
-  auto response = messageRouter_->sendRequest(si_, ServiceCodes::GET_ATTRIBUTE_SINGLE, EPath(0x7D, 0x01, 0x01));
-
-  std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now();
-  // std::cout << "READ time:  = " << std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count() << "[microseconds]" << std::endl <<std::flush;
-
-  std::vector<uint8_t> myList = response.getData();
-  int numArrays = myList.size() / 4;
-
-  std::vector<float> full;
-
-  for (int j = 0; j < numArrays; ++j) 
-  {
-    unsigned char byteArray[4];
-    for (int i = 0; i < 4; ++i)
-      byteArray[i] = myList[j * 4 + i];
-
-    float floatValue;
-    std::memcpy(&floatValue, byteArray, sizeof(float));
-    full.push_back(floatValue);
+  std::vector<uint8_t> bytes;
+  if (!cip_request(messageRouter_, si_, ServiceCodes::GET_ATTRIBUTE_SINGLE, EPath(0x7D, 0x01, 0x01), {}, bytes, "CURPOS")) {
+    return {};
   }
-
-  std::vector<double> cart_val(full.begin()+1, full.begin() + 7);
-      
-  return cart_val;
+  const auto full = to_floats(bytes);
+  if (full.size() < 7) {
+    return {};
+  }
+  return std::vector<double>(full.begin() + 1, full.begin() + 7);
 }
 
 int fanuc_eth_ip::read_register(const int& reg)
 {
-  auto response = messageRouter_->sendRequest(si_, ServiceCodes::GET_ATTRIBUTE_SINGLE, EPath(0x6b, 0x01, reg));
-
-  std::vector<uint8_t> myList = response.getData();
-  int numArrays = myList.size() / 4;
-  unsigned char byteArray[4];
-
-  for (int i = 0; i < 4; ++i)
-    byteArray[i] = myList[i];
-
+  const int r = (reg < 1) ? flag_reg_ : reg;
+  std::vector<uint8_t> bytes;
+  if (!cip_request(messageRouter_, si_, ServiceCodes::GET_ATTRIBUTE_SINGLE, EPath(0x6B, 0x01, r), {}, bytes, "read R[]") ||
+      bytes.size() < 4) {
+    return -1;
+  }
   int intValue;
-  std::memcpy(&intValue, byteArray, sizeof(int));
-
+  std::memcpy(&intValue, bytes.data(), sizeof(int));
   return intValue;
 }
 
-// WRITEs value on a REGULAR REGISTER 
-void fanuc_eth_ip::write_register(const int val, const int reg)
+// WRITEs value on a REGULAR REGISTER
+bool fanuc_eth_ip::write_register(const int val, const int reg)
 {
+  const int r = (reg < 1) ? flag_reg_ : reg;
   Buffer buffer;
   CipDint arg = val;
   buffer << arg;
-  auto response = messageRouter_->sendRequest(si_, ServiceCodes::SET_ATTRIBUTE_SINGLE, EPath(0x6B, 0x01, reg), buffer.data());
+  std::vector<uint8_t> out;
+  return cip_request(messageRouter_, si_, ServiceCodes::SET_ATTRIBUTE_SINGLE, EPath(0x6B, 0x01, r), buffer.data(), out, "write R[]");
 }
 
-// WRITEs value on a POSITION REGISTER 
-void fanuc_eth_ip::write_pos_register(std::vector<double> j_vals, const int reg)
+// WRITEs joint values (radians, URDF convention) on a POSITION REGISTER, joint representation.
+// The header is written as 0: the controller stores it as "frames not set".
+bool fanuc_eth_ip::write_pos_register(std::vector<double> j_vals, const int reg)
 {
-  for (int i=0;i<j_vals.size();i++)
-    j_vals.at(i) *= 180.0/M_PI;
+  if (j_vals.size() < 6) {
+    Logger(LogLevel::ERROR) << "write PR[]: expected 6 joints, got " << j_vals.size();
+    return false;
+  }
+  for (auto & v : j_vals) {
+    if (!std::isfinite(v)) {
+      Logger(LogLevel::ERROR) << "write PR[]: non-finite joint value, not written";
+      return false;
+    }
+    v *= 180.0 / M_PI;
+  }
+  j_vals.at(2) -= j_vals[1];
 
-  j_vals.at(2) -= ( j_vals[1]);
-
-  
+  const int r = (reg < 1) ? target_pr_ : reg;
   Buffer buffer;
   buffer  << CipReal(  0.0  )
           << CipReal( static_cast<float>( j_vals[0] ) )
@@ -142,15 +170,8 @@ void fanuc_eth_ip::write_pos_register(std::vector<double> j_vals, const int reg)
           << CipReal(  0.0  )
           << CipReal(  0.0  )
           << CipReal(  0.0  ) ;
-  
-  // std::cout << "[fanuc_eth_ip::write_pos_register] buffer size: " << buffer.data().size() << std::endl;
-
-  std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
-  const int pr = (reg >= 1) ? reg : cmd_pos_register_;
-  auto response2 = messageRouter_->sendRequest(si_, ServiceCodes::SET_ATTRIBUTE_SINGLE, EPath(0x7C, 0x01, pr), buffer.data());
-
-  std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now();
-  // std::cout << "WRITE time:  = " << std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count() << "[microseconds]"  << std::endl <<std::flush;
+  std::vector<uint8_t> out;
+  return cip_request(messageRouter_, si_, ServiceCodes::SET_ATTRIBUTE_SINGLE, EPath(0x7C, 0x01, r), buffer.data(), out, "write PR[]");
 }
 
 // WRITEs value on Digital Inputs - 151+, mapped with the DPM, activate DPM
@@ -233,9 +254,9 @@ void fanuc_eth_ip::activateDPM(const bool activate)
   setCurrentPos();
   
   if(activate)
-    write_register(StatusEnum::Dpm, RegisterEnum::MotionStatus );
+    write_register(StatusEnum::Dpm);
   else
-    write_register(StatusEnum::Ros, RegisterEnum::MotionStatus );
+    write_register(StatusEnum::Ros);
 
   int act = (activate) ? 0 : 1;
   Buffer buffer;
@@ -251,13 +272,13 @@ void fanuc_eth_ip::activateDPM(const bool activate)
 // Deactivate DPM
 void fanuc_eth_ip::deactivateDPM(){activateDPM(false);}
 
-void fanuc_eth_ip::setCurrentPos() {write_pos_register(get_current_joint_pos());}
-
-void fanuc_eth_ip::set_cmd_pos_register(const int reg)
+bool fanuc_eth_ip::setCurrentPos()
 {
-  if (reg < 1)
-    throw std::invalid_argument("command position register must be >= 1, got " + std::to_string(reg));
-  cmd_pos_register_ = reg;
+  const auto j = get_current_joint_pos();
+  if (j.empty()) {
+    return false;
+  }
+  return write_pos_register(j);
 }
 
 

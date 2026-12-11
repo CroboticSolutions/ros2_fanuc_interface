@@ -66,6 +66,7 @@ PRODUCT_LAYOUT = {2: "r30ib", 32: "r30ib", 4: "plus", 40: "plus"}
 
 JNT_STRUCT = struct.Struct("<4s9f")  # header + 9 axes = 40 bytes
 CART_STRUCT = struct.Struct("<4s6f4s3f")  # header + XYZWPR + turns/config + EXT[3] = 44 bytes
+R30IB_PR_FRAMES_ACTIVE = bytes.fromhex("3f1f0000")  # PR header with UF/UT not set (pendant shows F)
 
 
 class CipError(Exception):
@@ -92,11 +93,16 @@ class Refused(Exception):
 def decode_header(raw: bytes, layout: str) -> tuple[int | None, int | None]:
     """Return (uf, ut) from the 4-byte PR header, or (None, None) if layout unknown.
 
-    R-30iA/R-30iB: UT (1 byte), UF (1 byte), 2 reserved bytes.
+    R-30iA/R-30iB: UF (1 byte), UT (1 byte), 2 reserved bytes. Checked on an R-30iB
+                   V8.30 (2026-12-08): CURPOS with UF0/UT1 active reads 00 01 00 00, with
+                   UF8/UT1 08 01 00 00. Header 3f1f0000 means "not set" (pendant shows F)
+                   and is returned as (None, None).
     R-30iB Plus:   UFRAME (2 bytes), UTOOL (2 bytes).
     """
     if layout == "r30ib":
-        ut, uf, _ = struct.unpack("<BBH", raw)
+        if raw[:4] == R30IB_PR_FRAMES_ACTIVE:
+            return None, None
+        uf, ut, _ = struct.unpack("<BBH", raw)
         return uf, ut
     if layout == "plus":
         uf, ut = struct.unpack("<HH", raw)
@@ -358,7 +364,23 @@ class Fanuc:
 
     # -- display helpers ---------------------------------------------------
 
+    def writable_cart(self, p: CartPos) -> CartPos:
+        """Cartesian PR in a form this controller accepts for writing.
+
+        An R-30iB (V8.30, 2026-12-08) refuses a Cartesian PR write (0x7B) whose header
+        carries explicit UF/UT numbers, e.g. a copy of CURPOS: general status 0x03
+        "Invalid value". Only the "not set" header 3f1f0000 is accepted; the PR then
+        uses the UF/UT active when the TP program moves to it (its UFRAME_NUM/UTOOL_NUM
+        lines). EXT is zeroed: CURPOS returns garbage there for a 6-axis group.
+        Other layouts are returned unchanged.
+        """
+        if self.layout != "r30ib":
+            return p
+        return CartPos(R30IB_PR_FRAMES_ACTIVE, list(p.xyzwpr), p.cfg, [0.0, 0.0, 0.0])
+
     def frames(self, header: bytes) -> str:
+        if self.layout == "r30ib" and header[:4] == R30IB_PR_FRAMES_ACTIVE:
+            return "UF/UT not set (F: frames active in the TP program)"
         uf, ut = decode_header(header, self.layout)
         if uf is None:
             return f"UF/UT unknown (layout {self.layout}, header {header.hex()})"
@@ -798,7 +820,9 @@ def mode_step(rb: Fanuc, a) -> int:
     else:
         if abs(a.distance) > a.max_offset_mm:
             raise Refused(f"--distance {a.distance} mm exceeds --max-offset-mm {a.max_offset_mm}")
-        start_c = rb.cur_cart()
+        cur_c = rb.cur_cart()
+        cur_frames = rb.frames(cur_c.header)
+        start_c = rb.writable_cart(cur_c)
         k = "xyz".index(a.axis)
         c = list(start_c.xyzwpr)
         c[k] += a.distance
@@ -806,6 +830,8 @@ def mode_step(rb: Fanuc, a) -> int:
         desc = [fmt_c(t.xyzwpr) for t in targets]
         start_desc = rb.describe_cart(start_c)
         frames = rb.frames(start_c.header)
+        if start_c.header != cur_c.header:
+            frames += f"; CURPOS was read in {cur_frames}"
 
     move = f"J{a.joint} {a.joint_deg:+g} deg" if joint_mode else f"{a.axis.upper()} {a.distance:+g} mm"
     lines = [
@@ -819,7 +845,8 @@ def mode_step(rb: Fanuc, a) -> int:
         f"  for each: write PR[{a.target_pr}], read it back, then R[{a.seq_reg}] <- R[{a.ack_reg}]+1,",
         f"            wait up to {a.timeout:g} s for STEP_TEST to set R[{a.ack_reg}]",
         "",
-        f"PR frame data: {frames}. STEP_TEST uses UFRAME_NUM=1/UTOOL_NUM=1; they must match.",
+        f"PR frame data: {frames}.",
+        "STEP_TEST's UFRAME_NUM/UTOOL_NUM must be the frames CURPOS was read in (the active ones).",
         "Operator: run STEP_TEST in T1 holding deadman + SHIFT+FWD.",
         "If the ack does not arrive (keys released), the pending step is cancelled and the test stops.",
     ]
@@ -892,12 +919,13 @@ def mode_seam(rb: Fanuc, a) -> int:
     if r_start != 0:
         raise Refused(f"R[{a.start_reg}]={r_start}: SEAM_TEST may be running. Set it to 0 on the pendant first.")
     start = rb.read_pr_cart(a.start_pr)
+    base = rb.writable_cart(start)
     k, sign = DIRECTIONS[a.direction]
     points = []
     for i in range(a.points):
         c = list(start.xyzwpr)
         c[k] += sign * i * a.spacing
-        points.append(start.with_xyzwpr(c))
+        points.append(base.with_xyzwpr(c))
 
     lines = [
         f"Controller {rb.identity.name} at {rb.ip}, motion group {rb.group}.",
@@ -911,13 +939,18 @@ def mode_seam(rb: Fanuc, a) -> int:
     for pr, p in zip(prs, points):
         lines.append(f"  PR[{pr}] <- {fmt_c(p.xyzwpr)}")
     lines += [
-        f"  UF/UT, turns and config copied from PR[{a.start_pr}] ({rb.frames(start.header)}).",
+        f"  Turns and config copied from PR[{a.start_pr}] ({rb.frames(start.header)}).",
         f"  then R[{a.count_reg}] <- {last_pr}, then R[{a.start_reg}] <- 1",
         "",
         "!! SEAM_TEST contains Arc Start. Disable welding on the pendant (WELD ENBL off) and",
         "   check that the welder is not armed BEFORE running it.",
-        "SEAM_TEST uses UFRAME_NUM=1/UTOOL_NUM=1; they must match the frames above.",
+        "SEAM_TEST's UFRAME_NUM/UTOOL_NUM must match the frames of PR[{}] above.".format(a.start_pr),
     ]
+    if base.header != start.header:
+        lines.append(
+            f"!! written with UF/UT not set (R-30iB): SEAM_TEST's frames decide how X..R are read,"
+            f" so they must be exactly those of PR[{a.start_pr}]."
+        )
     if a.first_pr != 10:
         lines.append(f"!! SEAM_TEST as printed starts at PR[10] (R[62]=11). Edit it for --first-pr {a.first_pr}.")
     if 5 in prs:
@@ -1050,7 +1083,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--real", action="store_true", help="write 42.5 via 0x6C instead of 4242 via 0x6B")
 
     s = sub.add_parser("chase", parents=[common], help="stream a joint sine into the ROS2.TP target PR")
-    s.add_argument("--target-pr", type=int, default=5, help="PR that ROS2.TP moves to (default 5, = cmd_pos_register)")
+    s.add_argument("--target-pr", type=int, default=5, help="PR that ROS2.TP moves to (default 5, = the driver's target_pr on the CRX)")
     s.add_argument("--flag-reg", type=int, default=1, help="ROS2.TP run flag register (default 1)")
     s.add_argument("--joint", type=int, default=6, help="joint to move, 1..6 (default 6)")
     s.add_argument("--amplitude", type=float, default=3.0, help="sine amplitude in deg (default 3)")

@@ -68,6 +68,24 @@ CallbackReturn FanucHw::on_init(const hardware_interface::HardwareComponentInter
     RCLCPP_INFO_STREAM(logger_, "\n Using Ethernet/IP to control the robot !   ");
   }
 
+  try {
+    flag_register_ = std::stoi(get_hw_param(info_, "flag_register", "1"));
+    // cmd_pos_register: older name of target_pr, still accepted; target_pr wins if both are set.
+    std::string pr = get_hw_param(info_, "target_pr");
+    if (pr.empty()) {
+      pr = get_hw_param(info_, "cmd_pos_register", "2");
+    }
+    target_pr_ = std::stoi(pr);
+  } catch (const std::exception &) {
+    RCLCPP_ERROR(logger_, "flag_register and target_pr must be integers");
+    return CallbackReturn::ERROR;
+  }
+  if (flag_register_ < 1 || target_pr_ < 1) {
+    RCLCPP_ERROR(logger_, "flag_register and target_pr must be >= 1");
+    return CallbackReturn::ERROR;
+  }
+  RCLCPP_INFO(logger_, "TP program flag R[%d], target PR[%d]", flag_register_, target_pr_);
+
   const std::string robot_ip = get_hw_param(info_, "robot_ip");
   RCLCPP_INFO_STREAM(logger_, "\n\n\nIP : " << robot_ip << "\n\n\n\n ");
 
@@ -78,17 +96,15 @@ CallbackReturn FanucHw::on_init(const hardware_interface::HardwareComponentInter
     RCLCPP_INFO_STREAM(logger_, "RMI  initialized. Robot ip: " << robot_ip);
   } else {
     EIP_driver_ = std::make_shared<fanuc_eth_ip>(robot_ip);
-    RCLCPP_INFO_STREAM(logger_, "Initialized EIP driver at ip: " << robot_ip);
-    const std::string cmd_pr = get_hw_param(info_, "cmd_pos_register", "2");
-    try {
-      EIP_driver_->set_cmd_pos_register(std::stoi(cmd_pr));
-    } catch (const std::exception & e) {
-      RCLCPP_ERROR_STREAM(logger_, "invalid cmd_pos_register '" << cmd_pr << "': " << e.what());
+    if (!EIP_driver_->connected()) {
+      RCLCPP_ERROR_STREAM(logger_, "No EtherNet/IP connection to " << robot_ip);
       return CallbackReturn::ERROR;
     }
-    RCLCPP_INFO_STREAM(
-      logger_, "Joint commands go to PR[" << EIP_driver_->cmd_pos_register()
-               << "]; ROS2.TP on the controller must move to the same PR.");
+    EIP_driver_->set_registers(flag_register_, target_pr_);
+    RCLCPP_INFO_STREAM(logger_, "Initialized EIP driver at ip: " << robot_ip);
+    RCLCPP_INFO(
+      logger_, "Joint commands go to PR[%d] while R[%d]=1; the TP program on the controller "
+      "must use the same registers.", target_pr_, flag_register_);
   }
 
   std::vector<double> j_pos = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
@@ -110,18 +126,22 @@ CallbackReturn FanucHw::on_init(const hardware_interface::HardwareComponentInter
       RCLCPP_WARN_STREAM(logger_, j_pos.at(i));
     }
   } else {
+    // Read only here. PR and flag writes happen in on_activate(), and never in read_only.
     j_pos = EIP_driver_->get_current_joint_pos();
-    EIP_driver_->setCurrentPos();
+    if (j_pos.size() != 6) {
+      RCLCPP_ERROR(logger_, "Could not read the current joint position (CURJPOS)");
+      return CallbackReturn::ERROR;
+    }
   }
 
   for (size_t i = 0; i < joint_position_.size(); i++) {
     joint_position_command_.at(i) = j_pos.at(i);
+    joint_position_.at(i) = j_pos.at(i);
+    joint_position_prev_.at(i) = j_pos.at(i);
   }
 
   if (useRMI_) {
     rmi_driver_.setTargetPosition(joint_position_command_);
-  } else {
-    EIP_driver_->write_register(1, 1);
   }
 
   comms_ = std::make_shared<JointComms>();
@@ -132,6 +152,41 @@ CallbackReturn FanucHw::on_init(const hardware_interface::HardwareComponentInter
     std::thread([this]() { executor_.spin(); }).detach();
   }
 
+  return CallbackReturn::SUCCESS;
+}
+
+CallbackReturn FanucHw::on_activate(const rclcpp_lifecycle::State & /*previous_state*/)
+{
+  if (useRMI_ || read_only_) {
+    return CallbackReturn::SUCCESS;
+  }
+  // Same order as before: target PR = current pose first, then the run flag, so the
+  // TP program never sees the flag with a stale target.
+  const auto j = EIP_driver_->get_current_joint_pos();
+  if (j.size() != 6 || !EIP_driver_->write_pos_register(j)) {
+    RCLCPP_ERROR(logger_, "on_activate: could not set PR[%d] to the current pose", target_pr_);
+    return CallbackReturn::ERROR;
+  }
+  joint_position_command_ = j;
+  if (!EIP_driver_->write_register(StatusEnum::Ros)) {
+    RCLCPP_ERROR(logger_, "on_activate: could not write R[%d] = 1", flag_register_);
+    return CallbackReturn::ERROR;
+  }
+  flag_set_ = true;
+  RCLCPP_INFO(logger_, "PR[%d] = current pose, R[%d] = 1", target_pr_, flag_register_);
+  return CallbackReturn::SUCCESS;
+}
+
+CallbackReturn FanucHw::on_deactivate(const rclcpp_lifecycle::State & /*previous_state*/)
+{
+  if (!useRMI_ && flag_set_) {
+    if (EIP_driver_->write_register(StatusEnum::Inactive)) {
+      RCLCPP_INFO(logger_, "R[%d] = 0", flag_register_);
+    } else {
+      RCLCPP_ERROR(logger_, "on_deactivate: could not clear R[%d]; clear it on the pendant", flag_register_);
+    }
+    flag_set_ = false;
+  }
   return CallbackReturn::SUCCESS;
 }
 
@@ -178,6 +233,10 @@ return_type FanucHw::read(const rclcpp::Time & /*time*/, const rclcpp::Duration 
     rmi_driver_.instruction_parsed_ = false;
   } else {
     jp = EIP_driver_->get_current_joint_pos();
+    if (jp.size() != 6) {
+      RCLCPP_ERROR(logger_, "read: CURJPOS failed");
+      return return_type::ERROR;
+    }
     cp = EIP_driver_->get_current_pose();
   }
 
@@ -221,13 +280,18 @@ return_type FanucHw::write(const rclcpp::Time & /*time*/, const rclcpp::Duration
     if (useRMI_) {
       rmi_driver_.setTargetPosition(joint_position_command_);
     } else {
-      if (EIP_driver_->read_register(RegisterEnum::MotionStatus) == StatusEnum::Ros) {
+      bool ok;
+      if (EIP_driver_->read_register(flag_register_) == StatusEnum::Ros) {
         RCLCPP_DEBUG_STREAM(logger_, "DPM INACTIVE");
-        EIP_driver_->write_pos_register(joint_position_command_);
+        ok = EIP_driver_->write_pos_register(joint_position_command_);
       } else {
         joint_position_command_ = joint_position_;
-        EIP_driver_->write_pos_register(joint_position_command_);
+        ok = EIP_driver_->write_pos_register(joint_position_command_);
         RCLCPP_DEBUG_STREAM(logger_, "DPM ACTIVE");
+      }
+      if (!ok) {
+        RCLCPP_ERROR(logger_, "write: PR[%d] write failed", target_pr_);
+        return return_type::ERROR;
       }
     }
   }
